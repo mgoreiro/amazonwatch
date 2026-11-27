@@ -35,3 +35,6 @@ journalctl -u amazonwatch -f
 - El scraping depende del HTML de Amazon; si cambia, ajusta `PRICE_SELECTORS` en `amazonwatch/scraper.py`.
 
 Tests: `pip install pytest && pytest`
+
+## Licencia
+GPL-3.0-or-later. Ver [LICENSE](LICENSE).

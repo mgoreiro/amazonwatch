@@ -25,6 +25,7 @@ FILES += [
     ("etc/amazonwatch/amazonwatch.env", DEB / "amazonwatch.env", 0o640),
     ("lib/systemd/system/amazonwatch.service", DEB / "amazonwatch.service", 0o644),
     ("usr/share/doc/amazonwatch/README.md", ROOT / "README.md", 0o644),
+    ("usr/share/doc/amazonwatch/copyright", DEB / "copyright", 0o644),
 ]
 
 CONTROL = f"""Package: amazonwatch
@@ -34,6 +35,7 @@ Priority: optional
 Architecture: all
 Depends: python3 (>= 3.9), python3-venv, ca-certificates
 Installed-Size: {{size}}
+Homepage: https://github.com/mgoreiro/amazonwatch
 Maintainer: Miguel <mgoreiro@gmail.com>
 Description: Bot de Telegram que vigila precios de Amazon
  Recibe enlaces de Amazon por Telegram, guarda la evolución del precio en
