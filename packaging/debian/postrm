@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+case "$1" in
+remove|purge)
+    rm -rf /usr/lib/amazonwatch/venv /usr/lib/amazonwatch/amazonwatch/__pycache__
+    [ -d /run/systemd/system ] && systemctl daemon-reload || true
+    ;;
+esac
+if [ "$1" = purge ]; then
+    rm -rf /var/lib/amazonwatch /etc/amazonwatch
+    if getent passwd amazonwatch >/dev/null; then deluser --system amazonwatch >/dev/null 2>&1 || true; fi
+fi
+exit 0

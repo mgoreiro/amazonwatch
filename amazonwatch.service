@@ -1,0 +1,15 @@
+[Unit]
+Description=AmazonWatch (bot de Telegram para vigilar precios)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/amazonwatch
+ExecStart=/opt/amazonwatch/.venv/bin/python -m amazonwatch
+Restart=always
+RestartSec=10
+User=orangepi
+
+[Install]
+WantedBy=multi-user.target

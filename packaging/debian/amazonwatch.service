@@ -1,0 +1,24 @@
+[Unit]
+Description=AmazonWatch (bot de Telegram para vigilar precios de Amazon)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/usr/lib/amazonwatch/venv/bin/python
+
+[Service]
+Type=simple
+User=amazonwatch
+Group=amazonwatch
+WorkingDirectory=/var/lib/amazonwatch
+EnvironmentFile=/etc/amazonwatch/amazonwatch.env
+Environment=PYTHONPATH=/usr/lib/amazonwatch PYTHONUNBUFFERED=1
+ExecStart=/usr/lib/amazonwatch/venv/bin/python -m amazonwatch
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/amazonwatch
+
+[Install]
+WantedBy=multi-user.target

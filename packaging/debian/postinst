@@ -1,0 +1,33 @@
+#!/bin/sh
+set -e
+APP=/usr/lib/amazonwatch
+ENVF=/etc/amazonwatch/amazonwatch.env
+
+case "$1" in
+configure)
+    mkdir -p /var/lib/amazonwatch
+    if ! getent passwd amazonwatch >/dev/null; then
+        adduser --system --group --home /var/lib/amazonwatch --no-create-home \
+            --shell /usr/sbin/nologin --gecos "AmazonWatch" amazonwatch
+    fi
+    install -d -o amazonwatch -g amazonwatch -m 750 /var/lib/amazonwatch
+    chgrp amazonwatch "$ENVF" && chmod 640 "$ENVF"
+
+    # Dependencias en un venv propio (la versión de python-telegram-bot de Debian es demasiado vieja)
+    if [ ! -x "$APP/venv/bin/python" ]; then
+        python3 -m venv "$APP/venv"
+    fi
+    "$APP/venv/bin/pip" install --disable-pip-version-check --quiet -r "$APP/requirements.txt"
+
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        systemctl enable amazonwatch.service >/dev/null 2>&1 || true
+        if grep -Eq '^TELEGRAM_BOT_TOKEN=.+' "$ENVF"; then
+            systemctl restart amazonwatch.service || true
+        else
+            echo "amazonwatch: edita $ENVF (TELEGRAM_BOT_TOKEN) y ejecuta: sudo systemctl restart amazonwatch"
+        fi
+    fi
+    ;;
+esac
+exit 0
