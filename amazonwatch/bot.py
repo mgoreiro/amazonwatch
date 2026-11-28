@@ -5,11 +5,11 @@ import html
 import logging
 import random
 
-from telegram import Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonCommands, Update
 from telegram.constants import ParseMode
-from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import config
+from . import config, vision
 from .db import DB
 from .scraper import Scraper, ScrapeError, extract_url
 
@@ -21,7 +21,7 @@ FAILS_BEFORE_ALERT = 6
 
 HELP = (
     "<b>AmazonWatch</b>\n"
-    "Envíame un enlace de Amazon y vigilaré su precio.\n\n"
+    "Envíame un enlace de Amazon (o una foto del producto) y vigilaré su precio.\n\n"
     "/add &lt;enlace&gt; – vigilar un producto\n"
     "/list – productos vigilados\n"
     "/history &lt;id&gt; – evolución del precio\n"
@@ -72,11 +72,9 @@ async def my_id(update: Update, ctx):
     await update.message.reply_text(f"Tu chat id: {update.effective_chat.id}")
 
 
-async def add_url(update: Update, url: str):
-    msg = await update.message.reply_text("Consultando Amazon…")
-    chat_id = update.effective_chat.id
+async def add_asin(msg, chat_id: int, asin: str, domain: str):
+    """Lee el producto y lo añade; `msg` es el mensaje de estado que se va editando."""
     try:
-        asin, domain = await asyncio.to_thread(scraper.resolve, url)
         prod = await asyncio.to_thread(scraper.fetch, asin, domain)
     except ScrapeError as e:
         await msg.edit_text(f"❌ {e}")
@@ -91,6 +89,67 @@ async def add_url(update: Update, url: str):
         parse_mode=ParseMode.HTML,
         disable_web_page_preview=True,
     )
+
+
+async def add_url(update: Update, url: str):
+    msg = await update.message.reply_text("Consultando Amazon…")
+    try:
+        asin, domain = await asyncio.to_thread(scraper.resolve, url)
+    except ScrapeError as e:
+        await msg.edit_text(f"❌ {e}")
+        return
+    await add_asin(msg, update.effective_chat.id, asin, domain)
+
+
+@guarded
+async def on_photo(update: Update, ctx):
+    if not vision.enabled():
+        await update.message.reply_text(
+            "La búsqueda por foto no está activada (falta GEMINI_API_KEY o ANTHROPIC_API_KEY). Envíame el enlace del producto."
+        )
+        return
+    msg = await update.message.reply_text("🔍 Analizando la foto…")
+    try:
+        f = await update.message.photo[-1].get_file()
+        image = bytes(await f.download_as_bytearray())
+        info = await asyncio.to_thread(vision.identify, image, update.message.caption or "")
+        if not info["query"]:
+            await msg.edit_text(f"No he podido identificar el producto: {esc(info['description'])}\n"
+                                "Prueba con otra foto o envíame el enlace.", parse_mode=ParseMode.HTML)
+            return
+        await msg.edit_text(f"🔍 Buscando «{esc(info['query'])}» en {config.AMAZON_DOMAIN}…", parse_mode=ParseMode.HTML)
+        results = await asyncio.to_thread(scraper.search, config.AMAZON_DOMAIN, info["query"])
+    except (ScrapeError, vision.VisionError) as e:
+        await msg.edit_text(f"❌ {e}")
+        return
+    if not results:
+        await msg.edit_text(f"No hay resultados para «{esc(info['query'])}».", parse_mode=ParseMode.HTML)
+        return
+    lines = [f"Esto es lo que he encontrado para «{esc(info['query'])}». ¿Cuál vigilo?\n"]
+    buttons = []
+    for i, r in enumerate(results, 1):
+        lines.append(f"<b>{i}.</b> {esc(r.title[:90])} — {esc(fmt(r.price, r.currency))}")
+        buttons.append(InlineKeyboardButton(str(i), callback_data=f"add:{r.asin}:{config.AMAZON_DOMAIN}"))
+    markup = InlineKeyboardMarkup([buttons, [InlineKeyboardButton("Cancelar", callback_data="cancel")]])
+    await msg.edit_text("\n".join(lines), parse_mode=ParseMode.HTML, reply_markup=markup,
+                        disable_web_page_preview=True)
+
+
+async def on_button(update: Update, ctx):
+    q = update.callback_query
+    if config.ALLOWED_CHAT_IDS and q.message.chat.id not in config.ALLOWED_CHAT_IDS:
+        await q.answer("No autorizado", show_alert=True)
+        return
+    await q.answer()
+    if q.data == "cancel":
+        await q.message.edit_text("Cancelado.")
+        return
+    try:
+        _, asin, domain = q.data.split(":")
+    except ValueError:
+        return
+    await q.message.edit_text("Consultando Amazon…", reply_markup=None)
+    await add_asin(q.message, q.message.chat.id, asin, domain)
 
 
 @guarded
@@ -261,6 +320,25 @@ async def check_now(update: Update, ctx):
     await update.message.reply_text("Revisión terminada. (/list para ver precios)")
 
 
+COMMANDS = [
+    BotCommand("list", "Productos vigilados"),
+    BotCommand("add", "Vigilar un producto: /add <enlace>"),
+    BotCommand("history", "Evolución del precio: /history <id>"),
+    BotCommand("chart", "Gráfica histórica: /chart <id>"),
+    BotCommand("target", "Precio objetivo: /target <id> <precio>"),
+    BotCommand("remove", "Dejar de vigilar: /remove <id>"),
+    BotCommand("check", "Comprobar precios ahora"),
+    BotCommand("help", "Ayuda"),
+    BotCommand("id", "Mostrar tu chat id"),
+]
+
+
+async def post_init(app: Application) -> None:
+    """Rellena el botón «Menú» de Telegram con la lista de comandos."""
+    await app.bot.set_my_commands(COMMANDS)
+    await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+
+
 def main() -> None:
     global db
     logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s", level=logging.INFO)
@@ -270,7 +348,7 @@ def main() -> None:
     if not config.ALLOWED_CHAT_IDS:
         log.warning("ALLOWED_CHAT_IDS vacío: cualquiera que encuentre el bot puede usarlo")
     db = DB(config.DB_PATH)
-    app = Application.builder().token(config.TOKEN).build()
+    app = Application.builder().token(config.TOKEN).post_init(post_init).build()
     app.add_handler(CommandHandler(["start", "help"], start))
     app.add_handler(CommandHandler("id", my_id))
     app.add_handler(CommandHandler("add", add))
@@ -280,6 +358,8 @@ def main() -> None:
     app.add_handler(CommandHandler("target", target))
     app.add_handler(CommandHandler("remove", remove))
     app.add_handler(CommandHandler("check", check_now))
+    app.add_handler(MessageHandler(filters.PHOTO, on_photo))
+    app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.job_queue.run_repeating(job, interval=config.CHECK_INTERVAL_MIN * 60, first=60)
     app.run_polling()

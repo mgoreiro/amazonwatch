@@ -37,6 +37,14 @@ class ScrapeError(Exception):
     pass
 
 
+def check_blocked(html: str) -> None:
+    low = html.lower()
+    if "validatecaptcha" in low or "type the characters you see" in low or "api-services-support@amazon" in low:
+        raise ScrapeError("Amazon ha pedido un captcha (bloqueo anti-bots)")
+    if "triggerinterstitialchallenge" in low or "bm-verify" in low:
+        raise ScrapeError("Amazon ha respondido con un desafío anti-bots (prueba más tarde o desde otra red)")
+
+
 @dataclass
 class Product:
     asin: str
@@ -84,9 +92,7 @@ def parse_price(text: str) -> Tuple[Optional[float], str]:
 
 def parse_html(html: str) -> Tuple[str, Optional[float], str]:
     soup = BeautifulSoup(html, "html.parser")
-    low = html.lower()
-    if "validatecaptcha" in low or "type the characters you see" in low or "api-services-support@amazon" in low:
-        raise ScrapeError("Amazon ha pedido un captcha (bloqueo anti-bots)")
+    check_blocked(html)
     t = soup.select_one("#productTitle")
     if not t:
         raise ScrapeError("No se encontró el título del producto (¿página distinta o bloqueo?)")
@@ -98,6 +104,38 @@ def parse_html(html: str) -> Tuple[str, Optional[float], str]:
             if price is not None:
                 return title, price, cur
     return title, None, ""
+
+
+@dataclass
+class Result:
+    asin: str
+    title: str
+    price: Optional[float]
+    currency: str
+
+
+def parse_search(html: str, limit: int = 5) -> list:
+    check_blocked(html)
+    soup = BeautifulSoup(html, "html.parser")
+    out, seen = [], set()
+    for div in soup.select("div[data-asin]"):
+        asin = (div.get("data-asin") or "").strip().upper()
+        if len(asin) != 10 or asin in seen:
+            continue
+        h2 = div.select_one("h2")
+        if not h2:
+            continue
+        if div.select_one(".puis-sponsored-label-text, [aria-label*='Sponsored'], [aria-label*='Patrocinado']"):
+            continue
+        seen.add(asin)
+        price, cur = None, ""
+        el = div.select_one(".a-price .a-offscreen")
+        if el:
+            price, cur = parse_price(el.get_text(strip=True))
+        out.append(Result(asin, " ".join(h2.get_text().split()), price, cur))
+        if len(out) >= limit:
+            break
+    return out
 
 
 class Scraper:
@@ -139,3 +177,12 @@ class Scraper:
             raise ScrapeError(f"Amazon respondió HTTP {r.status_code}")
         title, price, cur = parse_html(r.text)
         return Product(asin, domain, title, price, cur)
+
+    def search(self, domain: str, query: str, limit: int = 5) -> list:
+        try:
+            r = self.client.get(f"https://www.{domain}/s", params={"k": query}, headers=self._headers())
+        except httpx.HTTPError as e:
+            raise ScrapeError(f"Error de red: {e}")
+        if r.status_code != 200:
+            raise ScrapeError(f"Amazon respondió HTTP {r.status_code}")
+        return parse_search(r.text, limit)

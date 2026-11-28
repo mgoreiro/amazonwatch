@@ -4,14 +4,16 @@ Bot de Telegram que vigila precios de Amazon y te avisa cuando cambian. Pensado 
 
 ## Uso
 - Envía al bot un enlace de Amazon (también `amzn.to`/`a.co`) o `/add <enlace>`.
+- **Foto:** envía una foto del producto; una IA (Gemini gratis o Anthropic) lo identifica, se busca en Amazon y eliges el resultado correcto con un botón. Necesita `GEMINI_API_KEY` o `ANTHROPIC_API_KEY` (ver configuración). La foto se envía al proveedor.
+- El bot rellena el botón «Menú» de Telegram con sus comandos.
 - `/list`, `/history <id>` (sparkline + últimos precios), `/chart <id>` (gráfica histórica de CamelCamelCamel), `/target <id> <precio>`, `/remove <id>`, `/check`, `/id`.
 - Cada `CHECK_INTERVAL_MIN` minutos se revisan todos los productos (con pausas aleatorias entre ellos) y se avisa de cada cambio, de que deje de estar disponible o de que baje del precio objetivo.
 
 ## Paquete Debian (recomendado)
 ```bash
-python3 packaging/build_deb.py          # genera dist/amazonwatch_1.0.0_all.deb (no necesita dpkg)
+python3 packaging/build_deb.py          # genera dist/amazonwatch_1.1.0_all.deb (no necesita dpkg)
 scp dist/*.deb orangepi:/tmp/
-sudo apt install /tmp/amazonwatch_1.0.0_all.deb    # necesita red: crea un venv e instala las dependencias
+sudo apt install /tmp/amazonwatch_1.1.0_all.deb    # necesita red: crea un venv e instala las dependencias
 sudo nano /etc/amazonwatch/amazonwatch.env         # token y chat id
 sudo systemctl restart amazonwatch && journalctl -u amazonwatch -f
 ```
