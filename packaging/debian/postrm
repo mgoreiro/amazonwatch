@@ -7,7 +7,7 @@ remove|purge)
     ;;
 esac
 if [ "$1" = purge ]; then
-    rm -rf /var/lib/amazonwatch /etc/amazonwatch
+    rm -rf /var/lib/amazonwatch /var/log/amazonwatch /etc/amazonwatch
     if getent passwd amazonwatch >/dev/null; then deluser --system amazonwatch >/dev/null 2>&1 || true; fi
 fi
 exit 0

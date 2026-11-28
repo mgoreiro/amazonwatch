@@ -28,7 +28,10 @@ DB_PATH = os.environ.get("DB_PATH", "amazonwatch.db")
 # (auto = Gemini si hay GEMINI_API_KEY, si no Anthropic).
 VISION_PROVIDER = os.environ.get("VISION_PROVIDER", "auto").lower()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 VISION_MODEL = os.environ.get("VISION_MODEL", "claude-haiku-5-5")
 AMAZON_DOMAIN = os.environ.get("AMAZON_DOMAIN", "amazon.es")
+
+# Log de errores de la IA (rotativo). Vacío = no escribir fichero.
+AI_LOG_FILE = os.environ.get("AI_LOG_FILE", "ai-errors.log")

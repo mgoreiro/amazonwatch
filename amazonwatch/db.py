@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS prices (
     price REAL,
     checked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_prices_product ON prices(product_id, checked_at);
 """
 
@@ -111,3 +112,14 @@ class DB:
                 (pid, limit),
             ).fetchall()
         return list(reversed(rows))
+
+    def get_setting(self, key: str) -> Optional[str]:
+        with self.lock:
+            row = self.conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self.lock, self.conn:
+            self.conn.execute(
+                "INSERT INTO settings(key, value) VALUES (?,?)"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))

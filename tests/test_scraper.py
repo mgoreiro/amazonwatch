@@ -79,3 +79,101 @@ def test_vision_provider_selection(monkeypatch):
     assert vision.provider() == "anthropic"
     monkeypatch.setattr(config, "VISION_PROVIDER", "gemini")
     assert vision.provider() == "" and not vision.enabled()
+
+
+@pytest.fixture(autouse=True)
+def _reset_vision():
+    from amazonwatch import vision
+    vision.load(lambda k: "")
+    yield
+    vision.load(lambda k: "")
+
+
+def test_runtime_settings(monkeypatch):
+    from amazonwatch import config, vision
+    from amazonwatch.db import DB
+    d = DB(":memory:")
+    d.set_setting("mode", "a"); d.set_setting("mode", "anthropic")
+    assert d.get_setting("mode") == "anthropic" and d.get_setting("x") is None
+
+    monkeypatch.setattr(config, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(config, "ANTHROPIC_API_KEY", "")
+    monkeypatch.setattr(config, "VISION_PROVIDER", "auto")
+    assert not vision.enabled()
+    vision.configure("anthropic_key", "ak")           # clave puesta desde el bot
+    assert vision.provider() == "anthropic"
+    vision.configure("gemini_key", "gk")
+    assert vision.provider() == "gemini"              # auto: prefiere Gemini
+    vision.configure("mode", "anthropic")
+    assert vision.provider() == "anthropic"
+    vision.configure("anthropic_key", "")
+    assert vision.provider() == ""                    # modo fijo sin clave
+    assert vision.get_model("gemini") == config.GEMINI_MODEL
+    vision.configure("gemini_model", "gemini-x")
+    assert vision.get_model("gemini") == "gemini-x"
+
+
+def test_model_error_and_list(monkeypatch):
+    from amazonwatch import config, vision
+    monkeypatch.setattr(config, "GEMINI_API_KEY", "k")
+    monkeypatch.setattr(config, "VISION_PROVIDER", "auto")
+
+    class R404:
+        status_code = 404
+        text = "gone"
+    monkeypatch.setattr(vision.httpx, "post", lambda *a, **k: R404())
+    with pytest.raises(vision.ModelError):
+        vision.identify(b"x")
+
+    class R:
+        status_code = 200
+        def json(self):
+            g = ["generateContent"]
+            return {"models": [
+                {"name": "models/gemini-3.8-pro", "supportedGenerationMethods": g},
+                {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": g},
+                {"name": "models/gemini-embedding-1", "supportedGenerationMethods": ["embedContent"]},
+                {"name": "models/gemini-3.8-flash-image", "supportedGenerationMethods": g},
+                {"name": "models/gemma-3", "supportedGenerationMethods": g},
+            ]}
+    monkeypatch.setattr(vision.httpx, "get", lambda *a, **k: R())
+    assert vision.list_models() == ["gemini-3.8-flash", "gemini-3.8-pro"]
+    assert vision.check_key("gemini")
+
+
+def test_gemini_timeout_retry_and_log(monkeypatch, tmp_path):
+    import httpx
+    from amazonwatch import config, vision
+    monkeypatch.setattr(config, "GEMINI_API_KEY", "k")
+    monkeypatch.setattr(config, "VISION_PROVIDER", "auto")
+    monkeypatch.setattr(vision.time, "sleep", lambda s: None)
+    calls = {"n": 0}
+
+    class R:
+        status_code = 200
+        text = ""
+        def json(self):
+            return {"candidates": [{"content": {"parts": [{"text": '{"query": "x", "description": "y"}'}]}}]}
+
+    def post(*a, **k):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ReadTimeout("t")
+        return R()
+    monkeypatch.setattr(vision.httpx, "post", post)
+    assert vision.identify(b"i")["query"] == "x" and calls["n"] == 2   # el reintento funciona
+
+    def always(*a, **k):
+        raise httpx.ReadTimeout("t")
+    monkeypatch.setattr(vision.httpx, "post", always)
+    log = tmp_path / "ai.log"
+    monkeypatch.setattr(config, "AI_LOG_FILE", str(log))
+    monkeypatch.setattr(vision.ailog, "handlers", [])
+    vision.setup_log()
+    with pytest.raises(vision.VisionError, match="tiempo de espera"):
+        vision.identify(b"i")
+    for h in vision.ailog.handlers:
+        h.flush()
+    txt = log.read_text()
+    assert "ReadTimeout" in txt and "gemini" in txt
+    vision.ailog.handlers.clear()

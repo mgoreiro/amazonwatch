@@ -29,6 +29,8 @@ HELP = (
     "/target &lt;id&gt; &lt;precio&gt; – avisar solo al bajar de ese precio (0 = quitar)\n"
     "/remove &lt;id&gt; – dejar de vigilar\n"
     "/check – comprobar ahora todos los precios\n"
+    "/model – IA para las fotos: Auto/Gemini/Claude, modelo y clave\n"
+    "/apikey &lt;gemini|claude&gt; &lt;clave&gt; – guardar una clave de IA\n"
     "/id – tu chat id"
 )
 
@@ -101,24 +103,20 @@ async def add_url(update: Update, url: str):
     await add_asin(msg, update.effective_chat.id, asin, domain)
 
 
-@guarded
-async def on_photo(update: Update, ctx):
-    if not vision.enabled():
-        await update.message.reply_text(
-            "La búsqueda por foto no está activada (falta GEMINI_API_KEY o ANTHROPIC_API_KEY). Envíame el enlace del producto."
-        )
-        return
-    msg = await update.message.reply_text("🔍 Analizando la foto…")
+async def run_photo(msg, ctx, image: bytes, caption: str):
+    """Identifica la foto, busca en Amazon y ofrece los resultados. `msg` es el mensaje de estado."""
     try:
-        f = await update.message.photo[-1].get_file()
-        image = bytes(await f.download_as_bytearray())
-        info = await asyncio.to_thread(vision.identify, image, update.message.caption or "")
+        info = await asyncio.to_thread(vision.identify, image, caption)
         if not info["query"]:
             await msg.edit_text(f"No he podido identificar el producto: {esc(info['description'])}\n"
                                 "Prueba con otra foto o envíame el enlace.", parse_mode=ParseMode.HTML)
             return
         await msg.edit_text(f"🔍 Buscando «{esc(info['query'])}» en {config.AMAZON_DOMAIN}…", parse_mode=ParseMode.HTML)
         results = await asyncio.to_thread(scraper.search, config.AMAZON_DOMAIN, info["query"])
+    except vision.ModelError as e:
+        ctx.chat_data["photo"] = (image, caption)  # se reintenta al elegir otro modelo
+        await show_models(msg, vision.provider(), f"❌ {e}\nElige otro modelo y reintento la foto:")
+        return
     except (ScrapeError, vision.VisionError) as e:
         await msg.edit_text(f"❌ {e}")
         return
@@ -135,21 +133,148 @@ async def on_photo(update: Update, ctx):
                         disable_web_page_preview=True)
 
 
+@guarded
+async def on_photo(update: Update, ctx):
+    if not vision.enabled():
+        await update.message.reply_text(
+            "La búsqueda por foto no está activada: falta una clave de IA. Configúrala con /model."
+        )
+        return
+    msg = await update.message.reply_text("🔍 Analizando la foto…")
+    try:
+        f = await update.message.photo[-1].get_file()
+        image = bytes(await f.download_as_bytearray())
+    except Exception as e:
+        await msg.edit_text(f"❌ No pude descargar la foto: {e}")
+        return
+    await run_photo(msg, ctx, image, update.message.caption or "")
+
+
+def _save(key: str, value: str) -> None:
+    db.set_setting(key, value)
+    vision.configure(key, value)
+
+
+def panel():
+    """Texto y botones del panel de IA."""
+    eff = vision.provider()
+    mode = vision.mode()
+    lines = ["🤖 <b>IA para las fotos</b>",
+             f"Modo: <b>{vision.LABELS[mode]}</b>" + (f" → usa {vision.LABELS[eff]}" if eff else " → ⚠️ sin clave")]
+    for p in vision.PROVIDERS:
+        ok = "✅" if vision.api_key(p) else "❌"
+        lines.append(f"{vision.LABELS[p]}: clave {ok} · modelo {esc(vision.get_model(p))}")
+    rows = [
+        [InlineKeyboardButton(("● " if mode == m else "") + vision.LABELS[m], callback_data=f"prov:{m}")
+         for m in ("auto", *vision.PROVIDERS)],
+        [InlineKeyboardButton(f"Modelo {vision.LABELS[p]}", callback_data=f"pick:{p}") for p in vision.PROVIDERS],
+        [InlineKeyboardButton(f"🔑 Clave {vision.LABELS[p]}", callback_data=f"key:{p}") for p in vision.PROVIDERS],
+    ]
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+async def show_models(msg, prov: str, note: str = ""):
+    prov = prov or "gemini"
+    try:
+        models = await asyncio.to_thread(vision.list_models, prov)
+    except vision.VisionError as e:
+        await msg.edit_text(f"{esc(note)}\nNo pude listar los modelos de {vision.LABELS[prov]}: {esc(e)}\n"
+                            f"Escribe el nombre con /model {prov} <nombre>", parse_mode=ParseMode.HTML)
+        return
+    cur = vision.get_model(prov)
+    markup = InlineKeyboardMarkup(
+        [[InlineKeyboardButton(("✅ " if m == cur else "") + m, callback_data=f"model:{prov}:{m}")]
+         for m in models[:10]]
+        + [[InlineKeyboardButton("Cancelar", callback_data="cancel")]]
+    )
+    await msg.edit_text(f"{esc(note)}\nModelos de {vision.LABELS[prov]} (actual: {esc(cur)}):",
+                        parse_mode=ParseMode.HTML, reply_markup=markup)
+
+
+@guarded
+async def model_cmd(update: Update, ctx):
+    """/model → panel · /model <gemini|anthropic|claude> <nombre> → fija el modelo."""
+    if ctx.args:
+        if len(ctx.args) == 2 and ctx.args[0].lower() in ("gemini", "anthropic", "claude"):
+            prov, name = ("anthropic" if ctx.args[0].lower() == "claude" else ctx.args[0].lower()), ctx.args[1]
+        else:
+            prov, name = (vision.provider() or "gemini"), ctx.args[0]
+        _save(f"{prov}_model", name)
+        await update.message.reply_text(f"Modelo de {vision.LABELS[prov]}: {name}")
+        return
+    text, markup = panel()
+    await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
+
+
+async def set_key(update: Update, prov: str, key: str):
+    """Guarda una clave, borra el mensaje que la contiene y la valida."""
+    if not config.ALLOWED_CHAT_IDS:
+        await update.effective_chat.send_message(
+            "Por seguridad, define ALLOWED_CHAT_IDS en la configuración antes de guardar claves desde el bot.")
+        return
+    try:
+        await update.message.delete()  # no dejar la clave en el historial del chat
+    except Exception:
+        pass
+    _save(f"{prov}_key", key)
+    ok = await asyncio.to_thread(vision.check_key, prov)
+    await update.effective_chat.send_message(
+        f"Clave de {vision.LABELS[prov]} guardada ({'válida ✅' if ok else 'no he podido validarla ⚠️'})."
+        + ("" if update.message is None else "\nHe borrado tu mensaje con la clave."))
+
+
+@guarded
+async def apikey(update: Update, ctx):
+    if len(ctx.args) != 2 or ctx.args[0].lower() not in ("gemini", "anthropic", "claude"):
+        await update.message.reply_text("Uso: /apikey <gemini|claude> <clave>")
+        return
+    prov = "anthropic" if ctx.args[0].lower() == "claude" else "gemini"
+    await set_key(update, prov, ctx.args[1])
+
+
 async def on_button(update: Update, ctx):
     q = update.callback_query
     if config.ALLOWED_CHAT_IDS and q.message.chat.id not in config.ALLOWED_CHAT_IDS:
         await q.answer("No autorizado", show_alert=True)
         return
     await q.answer()
-    if q.data == "cancel":
+    data = q.data
+    if data == "cancel":
+        ctx.chat_data.pop("photo", None)
         await q.message.edit_text("Cancelado.")
-        return
-    try:
-        _, asin, domain = q.data.split(":")
-    except ValueError:
-        return
-    await q.message.edit_text("Consultando Amazon…", reply_markup=None)
-    await add_asin(q.message, q.message.chat.id, asin, domain)
+    elif data.startswith("prov:"):
+        _save("mode", data[5:])
+        text, markup = panel()
+        await q.message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
+    elif data.startswith("pick:"):
+        await show_models(q.message, data[5:])
+    elif data.startswith("key:"):
+        ctx.user_data["await_key"] = data[4:]
+        await q.message.reply_text(f"Envíame ahora la clave de {vision.LABELS[data[4:]]} (borraré el mensaje). /cancel para anular.")
+    elif data.startswith("model:"):
+        _, prov, name = data.split(":", 2)
+        _save(f"{prov}_model", name)
+        pending = ctx.chat_data.pop("photo", None)
+        if pending:
+            await q.message.edit_text(f"Modelo cambiado a {esc(name)}. Reintentando la foto…", parse_mode=ParseMode.HTML)
+            await run_photo(q.message, ctx, *pending)
+        else:
+            await q.message.edit_text(f"Modelo de {vision.LABELS[prov]} cambiado a <b>{esc(name)}</b>.",
+                                      parse_mode=ParseMode.HTML)
+    elif data.startswith("add:"):
+        try:
+            _, asin, domain = data.split(":")
+        except ValueError:
+            return
+        await q.message.edit_text("Consultando Amazon…", reply_markup=None)
+        await add_asin(q.message, q.message.chat.id, asin, domain)
+
+
+@guarded
+async def cancel(update: Update, ctx):
+    ctx.user_data.pop("await_key", None)
+    ctx.chat_data.pop("photo", None)
+    await update.message.reply_text("Cancelado.")
 
 
 @guarded
@@ -163,6 +288,10 @@ async def add(update: Update, ctx):
 
 @guarded
 async def on_text(update: Update, ctx):
+    prov = ctx.user_data.pop("await_key", None)
+    if prov:
+        await set_key(update, prov, (update.message.text or "").strip())
+        return
     url = extract_url(update.message.text or "")
     if url:
         await add_url(update, url)
@@ -327,6 +456,8 @@ COMMANDS = [
     BotCommand("chart", "Gráfica histórica: /chart <id>"),
     BotCommand("target", "Precio objetivo: /target <id> <precio>"),
     BotCommand("remove", "Dejar de vigilar: /remove <id>"),
+    BotCommand("model", "IA para fotos: proveedor, modelo y clave"),
+    BotCommand("apikey", "Guardar clave de IA: /apikey <gemini|claude> <clave>"),
     BotCommand("check", "Comprobar precios ahora"),
     BotCommand("help", "Ayuda"),
     BotCommand("id", "Mostrar tu chat id"),
@@ -348,6 +479,8 @@ def main() -> None:
     if not config.ALLOWED_CHAT_IDS:
         log.warning("ALLOWED_CHAT_IDS vacío: cualquiera que encuentre el bot puede usarlo")
     db = DB(config.DB_PATH)
+    vision.setup_log()
+    vision.load(db.get_setting)
     app = Application.builder().token(config.TOKEN).post_init(post_init).build()
     app.add_handler(CommandHandler(["start", "help"], start))
     app.add_handler(CommandHandler("id", my_id))
@@ -357,6 +490,9 @@ def main() -> None:
     app.add_handler(CommandHandler("chart", chart))
     app.add_handler(CommandHandler("target", target))
     app.add_handler(CommandHandler("remove", remove))
+    app.add_handler(CommandHandler("model", model_cmd))
+    app.add_handler(CommandHandler("apikey", apikey))
+    app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CommandHandler("check", check_now))
     app.add_handler(MessageHandler(filters.PHOTO, on_photo))
     app.add_handler(CallbackQueryHandler(on_button))

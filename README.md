@@ -11,9 +11,9 @@ Bot de Telegram que vigila precios de Amazon y te avisa cuando cambian. Pensado 
 
 ## Paquete Debian (recomendado)
 ```bash
-python3 packaging/build_deb.py          # genera dist/amazonwatch_1.1.0_all.deb (no necesita dpkg)
+python3 packaging/build_deb.py          # genera dist/amazonwatch_1.2.0_all.deb (no necesita dpkg)
 scp dist/*.deb orangepi:/tmp/
-sudo apt install /tmp/amazonwatch_1.1.0_all.deb    # necesita red: crea un venv e instala las dependencias
+sudo apt install /tmp/amazonwatch_1.2.0_all.deb    # necesita red: crea un venv e instala las dependencias
 sudo nano /etc/amazonwatch/amazonwatch.env         # token y chat id
 sudo systemctl restart amazonwatch && journalctl -u amazonwatch -f
 ```
@@ -30,6 +30,11 @@ sudo cp amazonwatch.service /etc/systemd/system/   # ajusta User=
 sudo systemctl enable --now amazonwatch
 journalctl -u amazonwatch -f
 ```
+
+## Logs
+Los errores de la IA (timeouts, cuota, modelo retirado, respuestas ilegibles) se guardan en `AI_LOG_FILE`
+(en el paquete Debian: `/var/log/amazonwatch/ai.log`, rotativo). Ver: `sudo tail -f /var/log/amazonwatch/ai.log`.
+El resto de mensajes del bot van al journal: `journalctl -u amazonwatch`.
 
 ## Limitaciones
 - El historial empieza cuando añades el producto: Amazon no expone histórico. (Para histórico previo habría que integrar Keepa, que requiere API de pago.)
